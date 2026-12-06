@@ -1,3 +1,4 @@
+3.3.0: ADD Response.getHeaders( name ), every value of a header sent several times (each Set-Cookie), and Rest.builderWithoutCookieJar(), whose requests never send back a cookie a server set. Additive: Rest.builder() keeps the global instance and its cookie jar
 3.2.0: ADD per request timeout overriding the global one, raw and streamed bodies, bytes responses, Response.getError() and isUnreachable(). Additive: a network failure still answers status 0
 3.1.0: Update Unirest version
 3.0.0: FIX CVE

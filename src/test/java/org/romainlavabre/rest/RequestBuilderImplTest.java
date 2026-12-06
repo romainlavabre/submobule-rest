@@ -29,6 +29,7 @@ public class RequestBuilderImplTest {
     private HttpServer                server;
     private AtomicReference< byte[] > received;
     private AtomicReference< String > receivedContentType;
+    private AtomicReference< String > receivedCookie;
     private Integer                   globalRequestTimeout;
 
 
@@ -37,6 +38,7 @@ public class RequestBuilderImplTest {
         globalRequestTimeout = Unirest.config().getRequestTimeout();
         received             = new AtomicReference<>();
         receivedContentType  = new AtomicReference<>();
+        receivedCookie       = new AtomicReference<>();
 
         server = HttpServer.create( new InetSocketAddress( "127.0.0.1", 0 ), 0 );
         server.createContext( "/json", exchange -> answer( exchange.getResponseHeaders(), exchange, 200, "{\"id\":\"abc\"}" ) );
@@ -48,6 +50,12 @@ public class RequestBuilderImplTest {
             received.set( exchange.getRequestBody().readAllBytes() );
             receivedContentType.set( exchange.getRequestHeaders().getFirst( "Content-Type" ) );
             answer( exchange.getResponseHeaders(), exchange, 201, "{}" );
+        } );
+        server.createContext( "/cookies", exchange -> {
+            receivedCookie.set( exchange.getRequestHeaders().getFirst( "Cookie" ) );
+            exchange.getResponseHeaders().add( "Set-Cookie", "ACCESS_TOKEN=access; Path=/; HttpOnly" );
+            exchange.getResponseHeaders().add( "Set-Cookie", "REFRESH_TOKEN=refresh; Path=/; HttpOnly" );
+            answer( exchange.getResponseHeaders(), exchange, 200, "{}" );
         } );
         server.createContext( "/bytes", exchange -> {
             byte[] content = { 0, 1, 2, ( byte ) 255 };
@@ -190,6 +198,53 @@ public class RequestBuilderImplTest {
 
         assertEquals( "{\"id\":\"abc\"}", response.getBodyAsString() );
         assertEquals( 0, response.getBodyAsBytes().length );
+    }
+
+
+    @Test
+    public void every_value_of_a_header_sent_twice_is_read() {
+        Response response = Rest.builderWithoutCookieJar().get( url( "/cookies" ) ).buildAndSend( RequestBuilder.RESPONSE_TEXT );
+
+        assertEquals( List.of( "ACCESS_TOKEN=access; Path=/; HttpOnly", "REFRESH_TOKEN=refresh; Path=/; HttpOnly" ), response.getHeaders( "Set-Cookie" ) );
+        assertEquals( List.of(), response.getHeaders( "X-Absent" ) );
+    }
+
+
+    @Test
+    public void the_values_of_a_header_are_read_whatever_the_body() {
+        assertEquals( 2, Rest.builderWithoutCookieJar().get( url( "/cookies" ) ).buildAndSend().getHeaders( "Set-Cookie" ).size() );
+        assertEquals( 2, Rest.builderWithoutCookieJar().get( url( "/cookies" ) ).buildAndSend( RequestBuilder.RESPONSE_BYTES ).getHeaders( "set-cookie" ).size() );
+    }
+
+
+    @Test
+    public void without_cookie_jar_a_cookie_set_is_never_sent_back() {
+        Rest.builderWithoutCookieJar().get( url( "/cookies" ) ).buildAndSend();
+        Rest.builderWithoutCookieJar().get( url( "/cookies" ) ).buildAndSend();
+
+        assertNull( receivedCookie.get() );
+
+        Rest.builderWithoutCookieJar().get( url( "/cookies" ) ).addHeader( "Cookie", "REFRESH_TOKEN=mine" ).buildAndSend();
+
+        assertEquals( "REFRESH_TOKEN=mine", receivedCookie.get() );
+    }
+
+
+    // What the global instance did before 3.3.0, and still does
+    @Test
+    public void the_global_instance_keeps_its_cookie_jar() {
+        Rest.builder().get( url( "/cookies" ) ).buildAndSend();
+        Rest.builder().get( url( "/cookies" ) ).buildAndSend();
+
+        assertTrue( receivedCookie.get(), receivedCookie.get().contains( "REFRESH_TOKEN=refresh" ) );
+    }
+
+
+    @Test
+    public void a_network_error_has_no_header() throws IOException {
+        Response response = Rest.builderWithoutCookieJar().get( "http://127.0.0.1:" + aClosedPort() + "/cookies" ).buildAndSend();
+
+        assertEquals( List.of(), response.getHeaders( "Set-Cookie" ) );
     }
 
 

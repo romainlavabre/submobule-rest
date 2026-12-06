@@ -136,6 +136,24 @@ public class ResponseImpl implements Response {
 
 
     @Override
+    public List< String > getHeaders( final String header ) {
+        if ( this.responseJson != null ) {
+            return new ArrayList<>( this.responseJson.getHeaders().get( header ) );
+        }
+
+        if ( this.responseString != null ) {
+            return new ArrayList<>( this.responseString.getHeaders().get( header ) );
+        }
+
+        if ( this.responseBytes != null ) {
+            return new ArrayList<>( this.responseBytes.getHeaders().get( header ) );
+        }
+
+        return new ArrayList<>();
+    }
+
+
+    @Override
     public Map< String, Object > getBodyAsMap() {
         if ( this.responseJson != null ) {
             if ( responseJson.getBody() == null ) {

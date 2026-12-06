@@ -25,6 +25,22 @@ public class RequestBuilderImpl implements RequestBuilder {
     protected MultipartBody       multipartBody;
     // Null: the request timeout of the global Unirest configuration
     protected Duration            timeout;
+    // Null: the global Unirest instance, its configuration and its cookie jar
+    protected final UnirestInstance instance;
+
+
+    public RequestBuilderImpl() {
+        this( null );
+    }
+
+
+    /**
+     * @param instance the Unirest instance the requests go through, null for the global one
+     * @since 3.3.0
+     */
+    protected RequestBuilderImpl( final UnirestInstance instance ) {
+        this.instance = instance;
+    }
 
 
     @Override
@@ -35,7 +51,7 @@ public class RequestBuilderImpl implements RequestBuilder {
 
     @Override
     public RequestBuilder request( String method, String url ) {
-        this.requestWithBody = Unirest.request( method, url );
+        this.requestWithBody = open( method, url );
 
         return this;
     }
@@ -43,7 +59,7 @@ public class RequestBuilderImpl implements RequestBuilder {
 
     @Override
     public RequestBuilder get( String url ) {
-        this.requestWithBody = Unirest.request( RequestBuilder.GET, url );
+        this.requestWithBody = open( RequestBuilder.GET, url );
 
         return this;
     }
@@ -51,7 +67,7 @@ public class RequestBuilderImpl implements RequestBuilder {
 
     @Override
     public RequestBuilder post( String url ) {
-        this.requestWithBody = Unirest.request( RequestBuilder.POST, url );
+        this.requestWithBody = open( RequestBuilder.POST, url );
 
         return this;
     }
@@ -59,7 +75,7 @@ public class RequestBuilderImpl implements RequestBuilder {
 
     @Override
     public RequestBuilder put( String url ) {
-        this.requestWithBody = Unirest.request( RequestBuilder.PUT, url );
+        this.requestWithBody = open( RequestBuilder.PUT, url );
 
         return this;
     }
@@ -67,7 +83,7 @@ public class RequestBuilderImpl implements RequestBuilder {
 
     @Override
     public RequestBuilder patch( String url ) {
-        this.requestWithBody = Unirest.request( RequestBuilder.PATCH, url );
+        this.requestWithBody = open( RequestBuilder.PATCH, url );
 
         return this;
     }
@@ -75,7 +91,7 @@ public class RequestBuilderImpl implements RequestBuilder {
 
     @Override
     public RequestBuilder delete( String url ) {
-        this.requestWithBody = Unirest.request( RequestBuilder.DELETE, url );
+        this.requestWithBody = open( RequestBuilder.DELETE, url );
 
         return this;
     }
@@ -83,7 +99,7 @@ public class RequestBuilderImpl implements RequestBuilder {
 
     @Override
     public RequestBuilder options( String url ) {
-        this.requestWithBody = Unirest.request( RequestBuilder.OPTIONS, url );
+        this.requestWithBody = open( RequestBuilder.OPTIONS, url );
 
         return this;
     }
@@ -348,6 +364,11 @@ public class RequestBuilderImpl implements RequestBuilder {
         }
 
         return ( new ResponseImpl() ).supplyError( error );
+    }
+
+
+    protected HttpRequestWithBody open( final String method, final String url ) {
+        return this.instance == null ? Unirest.request( method, url ) : this.instance.request( method, url );
     }
 
 

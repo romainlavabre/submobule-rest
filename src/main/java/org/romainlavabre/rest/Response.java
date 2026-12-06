@@ -20,7 +20,20 @@ public interface Response {
     String getHeader( String header );
 
 
+    /**
+     * @return one value per header name: a header sent several times (Set-Cookie) keeps one of its values, see
+     * {@link #getHeaders(String)}
+     */
     Map< String, String > getHeaders();
+
+
+    /**
+     * @return every value of the header, in the order received (each Set-Cookie of the response); empty when absent
+     * @since 3.3.0
+     */
+    default List< String > getHeaders( String header ) {
+        return hasHeader( header ) ? List.of( getHeader( header ) ) : List.of();
+    }
 
 
     Map< String, Object > getBodyAsMap();
