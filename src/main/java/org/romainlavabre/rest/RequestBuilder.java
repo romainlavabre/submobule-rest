@@ -6,6 +6,7 @@ import java.time.Duration;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Consumer;
 
 /**
  * @author Romain Lavabre <romainlavabre98@gmail.com>
@@ -138,4 +139,23 @@ public interface RequestBuilder {
      * @return Response in json media
      */
     Response buildAndSend();
+
+
+    /**
+     * Hands each line of a successful answer over as it arrives, empty ones included (they separate server-sent
+     * events). The lines are read as UTF-8, and onLine is called on the thread of the caller, which waits for the end
+     * of the answer. An exception thrown by onLine stops the reading and reaches the caller.
+     * <p>
+     * An answer that is not a success is read whole: no line is handed over, its body is in
+     * {@link Response#getBodyAsString()}.
+     * <p>
+     * An answer cut before its end, by the network or by the timeout, has status 0 and tells why in
+     * {@link Response#getError()}, whatever the lines already handed over.
+     *
+     * @return the status and the headers; the body of a success is empty, its lines went to onLine
+     * @since 3.4.0
+     */
+    default Response buildAndStream( Consumer< String > onLine ) {
+        throw new UnsupportedOperationException( "buildAndStream( Consumer ) is not supported by " + getClass().getName() );
+    }
 }

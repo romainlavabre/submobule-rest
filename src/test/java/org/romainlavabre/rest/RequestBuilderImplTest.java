@@ -12,9 +12,14 @@ import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
+import java.net.http.HttpTimeoutException;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.Assert.assertArrayEquals;
@@ -22,6 +27,8 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 public class RequestBuilderImplTest {
@@ -245,6 +252,175 @@ public class RequestBuilderImplTest {
         Response response = Rest.builderWithoutCookieJar().get( "http://127.0.0.1:" + aClosedPort() + "/cookies" ).buildAndSend();
 
         assertEquals( List.of(), response.getHeaders( "Set-Cookie" ) );
+    }
+
+
+    @Test
+    public void the_first_line_is_received_before_the_server_sent_the_last_one() {
+        CountDownLatch firstLineReceived = new CountDownLatch( 1 );
+        AtomicBoolean  receivedInTime    = new AtomicBoolean();
+        List< String > lines             = new ArrayList<>();
+
+        server.createContext( "/stream", exchange -> {
+            exchange.sendResponseHeaders( 200, 0 );
+            try ( OutputStream output = exchange.getResponseBody() ) {
+                write( output, "first\n" );
+                receivedInTime.set( await( firstLineReceived ) );
+                write( output, "last\n" );
+            }
+        } );
+
+        Response response = Rest.builder().get( url( "/stream" ) ).buildAndStream( line -> {
+            lines.add( line );
+            firstLineReceived.countDown();
+        } );
+
+        assertTrue( receivedInTime.get() );
+        assertEquals( List.of( "first", "last" ), lines );
+        assertEquals( 200, response.status() );
+    }
+
+
+    // What an AI provider answers: server-sent events, to a json request with a token
+    @Test
+    public void a_stream_keeps_its_empty_lines_its_accents_and_its_headers() {
+        AtomicReference< String > authorization = new AtomicReference<>();
+        List< String >            lines         = new ArrayList<>();
+
+        server.createContext( "/events", exchange -> {
+            received.set( exchange.getRequestBody().readAllBytes() );
+            authorization.set( exchange.getRequestHeaders().getFirst( "Authorization" ) );
+            exchange.getResponseHeaders().add( "Content-Type", "text/event-stream" );
+            exchange.sendResponseHeaders( 200, 0 );
+            try ( OutputStream output = exchange.getResponseBody() ) {
+                write( output, "data: développé couché\n\ndata: [DONE]\n\n" );
+            }
+        } );
+
+        Response response = Rest.builder().post( url( "/events" ) ).withBearerToken( "token" ).jsonBody( Map.of( "stream", true ) ).buildAndStream( lines::add );
+
+        assertEquals( List.of( "data: développé couché", "", "data: [DONE]", "" ), lines );
+        assertEquals( "{\"stream\":true}", new String( received.get(), StandardCharsets.UTF_8 ) );
+        assertEquals( "Bearer token", authorization.get() );
+        assertTrue( response.isSuccess() );
+        assertEquals( "text/event-stream", response.getHeader( "Content-Type" ) );
+        assertEquals( "", response.getBodyAsString() );
+        assertNull( response.getError() );
+    }
+
+
+    @Test
+    public void an_answer_in_error_is_not_streamed_and_keeps_its_body() {
+        List< String > lines = new ArrayList<>();
+        server.createContext( "/refused", exchange -> answer( exchange.getResponseHeaders(), exchange, 429, "{\"message\":\"dépassé\"}" ) );
+
+        Response response = Rest.builder().get( url( "/refused" ) ).buildAndStream( lines::add );
+
+        assertEquals( 429, response.status() );
+        assertFalse( response.isSuccess() );
+        assertEquals( "{\"message\":\"dépassé\"}", response.getBodyAsString() );
+        assertNull( response.getError() );
+        assertTrue( lines.isEmpty() );
+    }
+
+
+    @Test
+    public void a_stream_from_an_unreachable_server_answers_status_0() throws IOException {
+        List< String > lines = new ArrayList<>();
+
+        Response response = Rest.builder().get( "http://127.0.0.1:" + aClosedPort() + "/stream" ).buildAndStream( lines::add );
+
+        assertEquals( 0, response.status() );
+        assertTrue( response.isUnreachable() );
+        assertTrue( lines.isEmpty() );
+    }
+
+
+    @Test
+    public void a_stream_cut_in_the_middle_is_not_a_success() {
+        List< String > lines = new ArrayList<>();
+
+        server.createContext( "/cut", exchange -> {
+            exchange.sendResponseHeaders( 200, 1000 );
+            write( exchange.getResponseBody(), "first\nsec" );
+            exchange.close();
+        } );
+
+        Response response = Rest.builder().get( url( "/cut" ) ).buildAndStream( lines::add );
+
+        assertEquals( List.of( "first" ), lines );
+        assertEquals( 0, response.status() );
+        assertFalse( response.isSuccess() );
+        assertNotNull( response.getError() );
+        // Sent: it must not be replayed blindly
+        assertFalse( response.isUnreachable() );
+    }
+
+
+    // Once the headers are there, the HTTP client no longer watches the time
+    @Test( timeout = 10_000 )
+    public void a_stream_gone_silent_is_stopped_by_the_timeout() {
+        CountDownLatch testDone = new CountDownLatch( 1 );
+        List< String > lines    = new ArrayList<>();
+
+        server.createContext( "/silent", exchange -> {
+            exchange.sendResponseHeaders( 200, 0 );
+            write( exchange.getResponseBody(), "first\n" );
+            await( testDone );
+            exchange.close();
+        } );
+
+        try {
+            Response response = Rest.builder().get( url( "/silent" ) ).timeout( Duration.ofMillis( 500 ) ).buildAndStream( lines::add );
+
+            assertEquals( List.of( "first" ), lines );
+            assertEquals( 0, response.status() );
+            assertTrue( String.valueOf( response.getError() ), response.getError() instanceof HttpTimeoutException );
+            assertFalse( response.isUnreachable() );
+        } finally {
+            testDone.countDown();
+        }
+    }
+
+
+    @Test
+    public void an_exception_of_the_caller_stops_the_stream_and_reaches_it() {
+        IllegalStateException failure = new IllegalStateException( "unreadable" );
+        List< String >        lines   = new ArrayList<>();
+        RequestBuilder        builder = Rest.builder();
+
+        server.createContext( "/lines", exchange -> {
+            exchange.sendResponseHeaders( 200, 0 );
+            try ( OutputStream output = exchange.getResponseBody() ) {
+                write( output, "first\nsecond\n" );
+            }
+        } );
+
+        IllegalStateException thrown = assertThrows( IllegalStateException.class, () -> builder.get( url( "/lines" ) ).buildAndStream( line -> {
+            lines.add( line );
+            throw failure;
+        } ) );
+
+        assertSame( failure, thrown );
+        assertEquals( List.of( "first" ), lines );
+        assertEquals( 200, builder.get( url( "/json" ) ).buildAndSend().status() );
+    }
+
+
+    private static void write( OutputStream output, String content ) throws IOException {
+        output.write( content.getBytes( StandardCharsets.UTF_8 ) );
+        output.flush();
+    }
+
+
+    private static boolean await( CountDownLatch latch ) {
+        try {
+            return latch.await( 5, TimeUnit.SECONDS );
+        } catch ( InterruptedException e ) {
+            Thread.currentThread().interrupt();
+
+            return false;
+        }
     }
 
 

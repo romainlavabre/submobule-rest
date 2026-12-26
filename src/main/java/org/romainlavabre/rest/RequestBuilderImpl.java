@@ -5,8 +5,13 @@ import kong.unirest.core.*;
 import org.romainlavabre.rest.fix.LocalDateTimeTypeAdapter;
 import org.romainlavabre.rest.fix.ZonedDateTimeTypeAdapter;
 
+import java.io.BufferedReader;
 import java.io.File;
+import java.io.IOException;
 import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.net.http.HttpTimeoutException;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.ZonedDateTime;
@@ -14,6 +19,11 @@ import java.util.Base64;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 
 /**
  * @author Romain Lavabre <romainlavabre98@gmail.com>
@@ -364,6 +374,126 @@ public class RequestBuilderImpl implements RequestBuilder {
         }
 
         return ( new ResponseImpl() ).supplyError( error );
+    }
+
+
+    @Override
+    public Response buildAndStream( final Consumer< String > onLine ) {
+        // Kept aside: Unirest swallows what is thrown while the body is read, and answers the status of the headers
+        final AtomicReference< Exception >        cut           = new AtomicReference<>();
+        final AtomicReference< RuntimeException > callerFailure = new AtomicReference<>();
+        HttpResponse< String >                    response      = null;
+        Throwable                                 error         = null;
+
+        try {
+            final HttpRequest< ? > request = toSend();
+            final Integer          timeout = request.getRequestTimeout();
+            final long             sentAt  = System.nanoTime();
+
+            response = request.asObject( raw -> {
+                cut.set( null );
+
+                try {
+                    return readStream( raw, onLine, callerFailure, timeout, sentAt );
+                } catch ( final IOException | RuntimeException exception ) {
+                    cut.set( exception );
+
+                    return "";
+                }
+            } );
+        } catch ( final Exception exception ) {
+            error = exception;
+        } finally {
+            reset();
+        }
+
+        if ( callerFailure.get() != null ) {
+            throw callerFailure.get();
+        }
+
+        if ( cut.get() != null ) {
+            error = cut.get();
+        }
+
+        if ( error != null ) {
+            return ( new ResponseImpl() ).supplyError( error );
+        }
+
+        return ( new ResponseImpl() ).supplyString( response );
+    }
+
+
+    /**
+     * The timeout given to the HTTP client may stop at the headers: past it, closing the content is what frees a
+     * reader waiting for a server gone silent.
+     *
+     * @return the body of an answer that is not a success, else an empty string
+     */
+    protected String readStream( final RawResponse raw, final Consumer< String > onLine, final AtomicReference< RuntimeException > callerFailure, final Integer timeout, final long sentAt ) throws IOException {
+        final AtomicBoolean             timedOut = new AtomicBoolean();
+        final CompletableFuture< Void > deadline = new CompletableFuture<>();
+
+        try ( InputStream content = raw.getContent() ) {
+            if ( timeout != null ) {
+                final long elapsed = TimeUnit.NANOSECONDS.toMillis( System.nanoTime() - sentAt );
+
+                deadline.thenRunAsync( () -> {
+                    timedOut.set( true );
+                    closeQuietly( content );
+                } );
+                deadline.completeOnTimeout( null, Math.max( 0, timeout - elapsed ), TimeUnit.MILLISECONDS );
+            }
+
+            String body = "";
+
+            if ( raw.getStatus() >= 200 && raw.getStatus() < 300 ) {
+                readLines( content, onLine, callerFailure );
+            } else {
+                body = new String( content.readAllBytes(), StandardCharsets.UTF_8 );
+            }
+
+            if ( timedOut.get() ) {
+                throw new IOException( "closed" );
+            }
+
+            return body;
+        } catch ( final IOException | RuntimeException exception ) {
+            if ( timedOut.get() ) {
+                final HttpTimeoutException timeoutException = new HttpTimeoutException( "answer not complete after " + timeout + " ms" );
+                timeoutException.initCause( exception );
+
+                throw timeoutException;
+            }
+
+            throw exception;
+        } finally {
+            // Also removes the timer
+            deadline.cancel( false );
+        }
+    }
+
+
+    protected void readLines( final InputStream content, final Consumer< String > onLine, final AtomicReference< RuntimeException > callerFailure ) throws IOException {
+        final BufferedReader reader = new BufferedReader( new InputStreamReader( content, StandardCharsets.UTF_8 ) );
+
+        for ( String line = reader.readLine(); line != null; line = reader.readLine() ) {
+            try {
+                onLine.accept( line );
+            } catch ( final RuntimeException exception ) {
+                callerFailure.set( exception );
+
+                return;
+            }
+        }
+    }
+
+
+    private static void closeQuietly( final InputStream content ) {
+        try {
+            content.close();
+        } catch ( final IOException | RuntimeException ignored ) {
+            // The reader reports the timeout
+        }
     }
 
 
